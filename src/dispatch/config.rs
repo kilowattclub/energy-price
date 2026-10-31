@@ -25,6 +25,11 @@ impl ProviderConfig {
     pub fn validate(&self) -> Result<(), String> {
         self.axle.validate()
     }
+    /// Whether a provider will announce dispatch events. A host that enables
+    /// this must also allow export, or events cannot be served.
+    pub fn dispatch_enabled(&self) -> bool {
+        self.axle.enabled
+    }
     /// Preserve the dashboard wire schema and historical ledger paths without
     /// requiring the host to know any provider-specific field names.
     pub fn snapshot_fields(
@@ -54,6 +59,8 @@ mod tests {
         .unwrap();
         let cfg = ProviderConfig::extract(&mut table).unwrap();
         cfg.validate().unwrap();
+        assert!(cfg.dispatch_enabled());
+        assert!(!ProviderConfig::default().dispatch_enabled());
         assert!(table.contains_key("general"));
         assert!(!table.contains_key("axle"));
         for body in [
