@@ -110,7 +110,10 @@ fn rate_slots(
 }
 
 /// UTC half-hour starts within `from..to`, beginning at the first boundary at or after `from`.
-fn half_hours(from: DateTime<Utc>, to: DateTime<Utc>) -> impl Iterator<Item = DateTime<Utc>> {
+pub(crate) fn half_hours(
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> impl Iterator<Item = DateTime<Utc>> {
     let seconds = from.timestamp() + i64::from(from.timestamp_subsec_nanos() > 0);
     let first =
         DateTime::from_timestamp(seconds + (-seconds).rem_euclid(SLOT_SECONDS), 0).unwrap_or(to);

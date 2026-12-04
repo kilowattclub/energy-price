@@ -54,7 +54,27 @@ struct Response {
 #[derive(Deserialize)]
 struct ResponseSlot {
     valid_from: DateTime<Utc>,
+    #[serde(default)]
+    valid_to: Option<DateTime<Utc>>,
     value_inc_vat: f64,
+}
+
+/// Expand each published rate over the half-hours it covers within `from..to`.
+///
+/// Agile publishes one row per half-hour. Time-of-use products such as
+/// Octopus Go publish one row per rate window (for example 00:30-05:30), and
+/// a current flat rate has `valid_to: null`.
+fn rate_slots(rows: Vec<ResponseSlot>, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<ImportSlot> {
+    rows.into_iter()
+        .filter(|row| row.value_inc_vat.is_finite())
+        .flat_map(|row| {
+            let end = row.valid_to.map_or(to, |valid_to| valid_to.min(to));
+            crate::export::half_hours(row.valid_from.max(from), end).map(move |start| ImportSlot {
+                start,
+                price_p_per_kwh: row.value_inc_vat,
+            })
+        })
+        .collect()
 }
 
 impl ImportSource for HttpImportSource {
@@ -78,15 +98,7 @@ impl ImportSource for HttpImportSource {
             .map_err(|error| ImportError::Http(error.to_string()))?
             .into_json()
             .map_err(|error| ImportError::Http(error.to_string()))?;
-        Ok(response
-            .results
-            .into_iter()
-            .filter(|slot| slot.value_inc_vat.is_finite())
-            .map(|slot| ImportSlot {
-                start: slot.valid_from,
-                price_p_per_kwh: slot.value_inc_vat,
-            })
-            .collect())
+        Ok(rate_slots(response.results, from, to))
     }
 }
 
