@@ -1,6 +1,6 @@
 //! Octopus import prices for one explicitly requested UTC range.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use serde::Deserialize;
 
 use crate::MarketConfig;
@@ -134,12 +134,50 @@ impl OctopusImports {
         slots.sort_by_key(|slot| slot.start);
         slots.dedup_by_key(|slot| slot.start);
         slots.retain(|slot| start <= slot.start && slot.start < end);
+        if repeats_daily(&self.cfg.import_product) {
+            extend_daily(&mut slots, end);
+        }
         if slots.is_empty() {
             return Err(ImportError::Unavailable(format!(
                 "no usable slots from {start} to {end}"
             )));
         }
         Ok(slots)
+    }
+}
+
+/// Products whose rates follow the same pattern every day, such as Octopus Go
+/// and Cosy. Octopus publishes them only to the end of the current rate
+/// window, so in the daytime the next night's cheap window is missing, though
+/// its price is known.
+fn repeats_daily(product: &str) -> bool {
+    ["GO-", "INTELLI-", "COSY-"]
+        .iter()
+        .any(|prefix| product.starts_with(prefix))
+}
+
+/// Fill the half-hours after the last published one, up to `end`, with the
+/// price at the same UK time the day before.
+fn extend_daily(slots: &mut Vec<ImportSlot>, end: DateTime<Utc>) {
+    let tz = chrono_tz::Europe::London;
+    let Some(last) = slots.last().map(|slot| slot.start) else {
+        return;
+    };
+    let mut at = last + Duration::minutes(30);
+    while at < end {
+        let day_before = tz
+            .from_local_datetime(&(at.with_timezone(&tz).naive_local() - Duration::days(1)))
+            .earliest()
+            .map_or(at - Duration::days(1), |time| time.with_timezone(&Utc));
+        let Ok(index) = slots.binary_search_by_key(&day_before, |slot| slot.start) else {
+            break;
+        };
+        let price_p_per_kwh = slots[index].price_p_per_kwh;
+        slots.push(ImportSlot {
+            start: at,
+            price_p_per_kwh,
+        });
+        at += Duration::minutes(30);
     }
 }
 

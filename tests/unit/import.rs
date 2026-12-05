@@ -128,3 +128,99 @@ fn caps_an_open_ended_rate_at_the_requested_range() {
     assert_eq!(slots.len(), 4);
     assert!(slots.iter().all(|slot| slot.price_p_per_kwh == 26.0));
 }
+
+/// Serves Octopus Go as Octopus publishes it: rows only to the end of the
+/// current day rate.
+struct GoSource(Vec<(&'static str, &'static str, f64)>);
+
+impl ImportSource for GoSource {
+    fn fetch(
+        &self,
+        _product: &str,
+        _tariff: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<ImportSlot>, ImportError> {
+        let rows = self
+            .0
+            .iter()
+            .map(|(start, end, price)| row(start, Some(end), *price))
+            .collect();
+        Ok(rate_slots(rows, from, to))
+    }
+}
+
+fn go_client(product: &str, rows: Vec<(&'static str, &'static str, f64)>) -> OctopusImports {
+    OctopusImports {
+        cfg: MarketConfig {
+            import_product: product.into(),
+            ..MarketConfig::default()
+        },
+        source: Box::new(GoSource(rows)),
+    }
+}
+
+fn price_at(slots: &[ImportSlot], at: &str) -> Option<f64> {
+    let at = at.parse::<DateTime<Utc>>().unwrap();
+    slots
+        .iter()
+        .find(|slot| slot.start == at)
+        .map(|slot| slot.price_p_per_kwh)
+}
+
+const GO_DECEMBER: [(&str, &str, f64); 3] = [
+    ("2026-12-05T05:30:00Z", "2026-12-06T00:30:00Z", 33.3215),
+    ("2026-12-05T00:30:00Z", "2026-12-05T05:30:00Z", 9.4),
+    ("2026-12-04T05:30:00Z", "2026-12-05T00:30:00Z", 33.3215),
+];
+
+#[test]
+fn repeats_go_rates_past_the_last_published_window() {
+    let client = go_client("GO-VAR-22-10-14", GO_DECEMBER.to_vec());
+    let start = Utc.with_ymd_and_hms(2026, 12, 5, 0, 0, 0).unwrap();
+
+    let slots = client.get_slots(start, start + Duration::days(2)).unwrap();
+
+    assert_eq!(slots.len(), 96);
+    assert!(slots
+        .windows(2)
+        .all(|pair| pair[1].start - pair[0].start == Duration::minutes(30)));
+    assert_eq!(price_at(&slots, "2026-12-06T00:00:00Z"), Some(33.3215));
+    assert_eq!(price_at(&slots, "2026-12-06T00:30:00Z"), Some(9.4));
+    assert_eq!(price_at(&slots, "2026-12-06T05:00:00Z"), Some(9.4));
+    assert_eq!(price_at(&slots, "2026-12-06T05:30:00Z"), Some(33.3215));
+    assert_eq!(price_at(&slots, "2026-12-06T23:30:00Z"), Some(33.3215));
+}
+
+#[test]
+fn repeated_go_rates_follow_uk_time_when_the_clocks_change() {
+    // The cheap window is 00:30-05:30 UK time: 23:30-04:30 UTC in summer time,
+    // and on 25 October 2026 the clocks go back at 02:00.
+    let client = go_client(
+        "GO-VAR-22-10-14",
+        vec![
+            ("2026-10-25T05:30:00Z", "2026-10-26T00:30:00Z", 33.3215),
+            ("2026-10-24T23:30:00Z", "2026-10-25T05:30:00Z", 9.4),
+            ("2026-10-24T04:30:00Z", "2026-10-24T23:30:00Z", 33.3215),
+        ],
+    );
+    let start = Utc.with_ymd_and_hms(2026, 10, 24, 23, 0, 0).unwrap();
+
+    let slots = client.get_slots(start, start + Duration::days(2)).unwrap();
+
+    assert_eq!(price_at(&slots, "2026-10-26T00:00:00Z"), Some(33.3215));
+    assert_eq!(price_at(&slots, "2026-10-26T00:30:00Z"), Some(9.4));
+    assert_eq!(price_at(&slots, "2026-10-26T05:00:00Z"), Some(9.4));
+    assert_eq!(price_at(&slots, "2026-10-26T05:30:00Z"), Some(33.3215));
+}
+
+#[test]
+fn never_guesses_agile_prices_octopus_has_not_published() {
+    let client = go_client("AGILE-24-10-01", GO_DECEMBER.to_vec());
+    let start = Utc.with_ymd_and_hms(2026, 12, 5, 0, 0, 0).unwrap();
+
+    let slots = client.get_slots(start, start + Duration::days(2)).unwrap();
+
+    assert_eq!(slots.len(), 49);
+    assert_eq!(price_at(&slots, "2026-12-06T00:30:00Z"), None);
+}
